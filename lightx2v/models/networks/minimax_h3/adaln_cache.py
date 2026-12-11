@@ -6,6 +6,7 @@ inference path does not carry checkpoint-building concerns.
 
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import torch
@@ -118,7 +119,12 @@ def resolve_adaln_cache(config) -> tuple[Path, dict]:
         spec = _video_cache_spec(config, plan)
     name = plan.cache_name
     if config["model_cls"] in ("minimax_h3", "minimax_h3_causal", "solarrenderer"):
-        spec["checkpoint"] = [_file_identity(path) for path in checkpoint_files(config["dit_original_ckpt"])]
+        if config.get("adaln_cache_identity") == "quantized_ckpt":
+            # Local addition: a shipped cache next to a self-contained quantized DiT (no bf16 checkpoint on disk).
+            # Keyed on file name and size only, so it matches wherever the release is downloaded to.
+            spec["checkpoint"] = [{"name": Path(path).name, "size": os.stat(path).st_size} for path in checkpoint_files(config["dit_quantized_ckpt"])]
+        else:
+            spec["checkpoint"] = [_file_identity(path) for path in checkpoint_files(config["dit_original_ckpt"])]
         if config["model_cls"] == "solarrenderer":
             from lightx2v.models.networks.minimax_h3.solarrenderer.adaln_cache import adapter_identities
 

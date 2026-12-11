@@ -85,6 +85,9 @@ class MiniMaxH3TransformerInfer(BaseTransformerInfer):
             return weights.project_fused_qkv(hidden_states)
         if self.use_fused_qkv:
             _warn_fused_qkv_fallback_once()
+        if all(type(m).__name__ == "MMWeightNVFP4Kitchen" and not m.has_lora_branch for m in (weights.to_q, weights.to_k, weights.to_v)):
+            quantized = weights.to_q.quantize_input(hidden_states)  # local: NVFP4 Q/K/V share one activation quantization
+            return weights.to_q.project(*quantized), weights.to_k.project(*quantized), weights.to_v.project(*quantized)
         return weights.to_q.apply(hidden_states), weights.to_k.apply(hidden_states), weights.to_v.apply(hidden_states)
 
     def _prepare_qkv(self, weights, hidden_states, rotary_emb):

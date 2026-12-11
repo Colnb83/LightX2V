@@ -32,6 +32,7 @@ from lightx2v.utils.fp8_f16_accum_checkpoint import ACTIVATION_QMAX, H3_QUANTIZA
 from lightx2v_platform.base.global_var import AI_DEVICE
 
 H3_CHANNEL_QUANT_SCHEMES = {
+    "nvfp4-ck",
     "fp8-q8f",
     "fp8-f16-accum",
     "fp8-f32-accum",
@@ -468,7 +469,7 @@ class MiniMaxH3Model(MiniMaxH3BaseModel):
     def _fp8_f16_checkpoint_tensor(key, tensor, sensitive_layer):
         # Keep bulk unquantized tensors in BF16 while preserving the stored
         # precision of sensitive projections, quantization scales and LoRA tensors.
-        if tensor.dtype != torch.float32 or key.endswith(".weight_scale") or ".lora_" in key:
+        if tensor.dtype != torch.float32 or key.endswith((".weight_scale", ".weight_global")) or ".lora_" in key:
             return tensor
         if key.split(".", 1)[0] in sensitive_layer:
             return tensor

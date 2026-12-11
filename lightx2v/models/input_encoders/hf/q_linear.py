@@ -276,6 +276,9 @@ class SglQuantLinearFp8(nn.Module):
     def act_quant_func(self, x):
         input_tensor_quant = torch.empty_like(x, dtype=torch.float8_e4m3fn)
         input_tensor_scale = torch.empty((x.shape[0], 1), dtype=torch.float32, device=x.device)
+        if sgl_kernel is None:
+            from lightx2v.common.ops.mm.sgl_kernel import torch_fp8_per_token_quant
+            return torch_fp8_per_token_quant(x)
         sgl_kernel.sgl_per_token_quant_fp8(x, input_tensor_quant, input_tensor_scale)
         return input_tensor_quant, input_tensor_scale
 
@@ -576,4 +579,50 @@ class Q8FQuantLinearFp8(nn.Module):
         self.weight = maybe_cast(self.weight)
         self.weight_scale = maybe_cast(self.weight_scale)
         self.bias = maybe_cast(self.bias)
+        return self
+
+
+class NVFP4CKQuantLinear(nn.Module):
+    """Local addition: NVFP4 x NVFP4 linear through comfy-kitchen (scheme "nvfp4-ck"), for the video VAE decoder.
+
+    weight uint8 [N, K/2] (E2M1, kitchen nibble order), weight_scale float8_e4m3fn (swizzled, one per 16 inputs),
+    weight_global float32 [1]. Activations get a dynamic per-tensor scale per call.
+    """
+
+    def __init__(self, in_features, out_features, bias=True, dtype=torch.float16):
+        super().__init__()
+        self.in_features, self.out_features = in_features, out_features
+        rows, cols = -(-out_features // 128) * 128, -(-(in_features // 16) // 4) * 4
+        self.register_buffer("weight", torch.empty((out_features, in_features // 2), dtype=torch.uint8))
+        self.register_buffer("weight_scale", torch.empty((rows, cols), dtype=torch.float8_e4m3fn))
+        self.register_buffer("weight_global", torch.empty(1, dtype=torch.float32))
+        self.register_buffer("bias", torch.empty(out_features, dtype=dtype) if bias else None)
+
+    def enable_fp8_f16_accum(self, activation_qmax):
+        pass
+
+    def forward(self, input_tensor):
+        import comfy_kitchen as ck
+
+        shape = input_tensor.shape
+        x = input_tensor.reshape(-1, shape[-1])
+        g = torch.linalg.vector_norm(x, float("inf"), dtype=torch.float32).clamp(min=1e-12).reshape(1) / (6.0 * 448.0)
+        xq, xs = ck.quantize_nvfp4(x, g, pad_16x=x.shape[0] % 16 != 0)
+        out = ck.scaled_mm_nvfp4(xq, self.weight, g, self.weight_global, xs, self.weight_scale, bias=self.bias, out_dtype=x.dtype)
+        return out[: x.shape[0]].reshape(*shape[:-1], self.out_features)
+
+    def _apply(self, fn, recurse=True):
+        # Like the FP8 linears: dtype casts never touch the packed weights, scales or global scale.
+        def maybe_cast(t):
+            if t is None:
+                return None
+            transformed = fn(t)
+            if transformed.dtype == t.dtype:
+                return transformed
+            return t if transformed.device == t.device else t.to(transformed.device)
+
+        for name in ("weight", "weight_scale", "weight_global"):
+            self._buffers[name] = maybe_cast(self._buffers[name])
+        if self._buffers["bias"] is not None:
+            self._buffers["bias"] = fn(self._buffers["bias"])
         return self

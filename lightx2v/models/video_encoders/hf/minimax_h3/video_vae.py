@@ -381,6 +381,10 @@ class MiniMaxH3VideoAttention(nn.Module):
         self.to_qkv.weight = torch.cat([linear.weight for linear in linears], dim=0)
         if hasattr(linears[0], "weight_scale"):
             self.to_qkv.weight_scale = torch.cat([linear.weight_scale for linear in linears], dim=0)
+        if hasattr(linears[0], "weight_global"):  # NVFP4: the checkpoint gives Q/K/V one shared global scale
+            if any(not torch.equal(linear.weight_global, linears[0].weight_global) for linear in linears[1:]):
+                raise ValueError("NVFP4 video VAE Q/K/V must share one global scale to be packed")
+            self.to_qkv.weight_global = linears[0].weight_global
         if linears[0].bias is not None:
             self.to_qkv.bias = torch.cat([linear.bias for linear in linears], dim=0)
         self.to_q = None
@@ -628,7 +632,7 @@ class MiniMaxH3VideoVAE(nn.Module):
         attn_type: str = "torch_sdpa",
     ) -> None:
         super().__init__()
-        if quant_scheme not in {None, *GGUF_BLOCK_TYPES, "fp8-f16-accum", "fp8-f32-accum", "fp8-musa", "fp8-sgl"}:
+        if quant_scheme not in {None, *GGUF_BLOCK_TYPES, "fp8-f16-accum", "fp8-f32-accum", "fp8-musa", "fp8-sgl", "nvfp4-ck"}:
             raise NotImplementedError(f"Unsupported MiniMax-H3 video VAE quantization scheme: {quant_scheme!r}")
         if attn_type not in {"torch_sdpa", "sage_attn2", "flash_attn3", "minimax_h3_xpu_cute"}:
             raise ValueError(f"Unsupported MiniMax-H3 video VAE attention type: {attn_type!r}; expected torch_sdpa, sage_attn2, flash_attn3, or minimax_h3_xpu_cute")
@@ -752,6 +756,8 @@ class MiniMaxH3VideoVAE(nn.Module):
             from lightx2v.models.input_encoders.hf.q_linear import MusaQuantLinearFp8 as linear_cls
         elif self.quant_scheme == "fp8-sgl":
             from lightx2v.models.input_encoders.hf.q_linear import SglQuantLinearFp8 as linear_cls
+        elif self.quant_scheme == "nvfp4-ck":
+            from lightx2v.models.input_encoders.hf.q_linear import NVFP4CKQuantLinear as linear_cls
         else:
             raise RuntimeError(f"Cannot create linear for quantization scheme {self.quant_scheme!r}")
 

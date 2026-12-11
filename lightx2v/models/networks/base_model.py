@@ -132,6 +132,7 @@ class BaseTransformerModel(ABC):
             bool: True if the model is quantized
         """
         assert self.config.get("dit_quant_scheme", "Default") in [
+            "nvfp4-ck",
             "fp8-rocm",
             "int8-rocm",
             "fp8-pertensor",
